@@ -18,5 +18,16 @@ main.js
 # obsidian
 data.json
 
+# Local deployment and editor-generated working files
+.trae/
+deploy/
+test-deploy/
+deploy-target/
+deploy-target
+deploy.ps1
+deploy.bat
+deploy-instructions.md
+DEPLOYMENT_GUIDE.md
+
 # Exclude macOS Finder (System Explorer) View States
 .DS_Store
