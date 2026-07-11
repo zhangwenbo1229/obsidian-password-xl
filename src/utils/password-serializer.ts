@@ -4,9 +4,10 @@
  */
 
 import { PasswordData } from '../types';
+import { withPasswordId } from './password-id';
 
 /**
- * Serialize tags array to a tag string (e.g., ["工作", "重要"] -> "#工作 #重要")
+ * Serialize tags without Markdown hashtags so Obsidian does not index them as vault tags.
  */
 export function serializeTags(tags: string[]): string {
 	if (!tags || tags.length === 0) {
@@ -16,92 +17,25 @@ export function serializeTags(tags: string[]): string {
 	return tags
 		.map(tag => tag.trim())
 		.filter(tag => tag.length > 0)
-		.map(tag => `#${tag}`)
-		.join(' ');
-}
-
-/**
- * Escape special characters in markdown content
- */
-function escapeMarkdown(text: string): string {
-	if (!text) return '';
-	
-	// Escape special markdown characters that could break formatting
-	return text
-		.replace(/\\/g, '\\\\')  // Backslash
-		.replace(/\*/g, '\\*')    // Asterisk
-		.replace(/_/g, '\\_')     // Underscore
-		.replace(/\[/g, '\\[')   // Opening bracket
-		.replace(/\]/g, '\\]')   // Closing bracket
-		.replace(/\(/g, '\\(')   // Opening paren
-		.replace(/\)/g, '\\)');  // Closing paren
+		.join(', ');
 }
 
 /**
  * Serialize a single password entry to markdown format
  */
 export function serializePassword(data: PasswordData): string {
+	const entry = withPasswordId(data);
 	const lines: string[] = [];
-	
-	// Header with name
-	lines.push(`## ${data.name}`);
-	lines.push('');
-	
-	// Standard fields
-	if (data.url && data.url.trim() !== '') {
-		lines.push(`地址: ${data.url}`);
-	}
-	
-	if (data.username && data.username.trim() !== '') {
-		lines.push(`用户名: ${data.username}`);
-	}
-	
-	if (data.password && data.password.trim() !== '') {
-		lines.push(`密码: ${data.password}`);
-	}
-	
-	if (data.tags && data.tags.length > 0) {
-		const tagString = serializeTags(data.tags);
-		if (tagString) {
-			lines.push(`标签: ${tagString}`);
-		}
-	}
-	
-	if (data.notes && data.notes.trim() !== '') {
-		// Handle multi-line notes
-		const notesLines = data.notes.trim().split('\n');
-		if (notesLines.length === 1) {
-			const firstLine = notesLines[0];
-			if (firstLine) {
-				lines.push(`备注: ${firstLine}`);
-			}
-		} else {
-			// For multi-line notes, use the first line as the main notes field
-			const firstLine = notesLines[0];
-			if (firstLine) {
-				lines.push(`备注: ${firstLine}`);
-			}
-			// Add remaining lines as separate content lines (not field format)
-			for (let i = 1; i < notesLines.length; i++) {
-				const line = notesLines[i];
-				if (line && line.trim()) {
-					lines.push(line);
-				}
-			}
-		}
-	}
-	
-	// Custom fields (sorted alphabetically for consistency)
-	if (data.customFields && Object.keys(data.customFields).length > 0) {
-		const sortedFieldNames = Object.keys(data.customFields).sort();
-		
-		for (const fieldName of sortedFieldNames) {
-			const fieldValue = data.customFields[fieldName];
-			if (fieldValue && fieldValue.trim() !== '') {
-				lines.push(`${fieldName}: ${fieldValue}`);
-			}
-		}
-	}
+	const heading = entry.name.replace(/[\r\n]+/g, ' ').replace(/^#+\s*/, '').trim() || '未命名账密';
+	lines.push(`## ${heading}`);
+	lines.push(`<!-- password-xl-entry: ${JSON.stringify({ version: 2, id: entry.id })} -->`);
+	lines.push(`名称: ${JSON.stringify(entry.name)}`);
+	lines.push(`地址: ${JSON.stringify(entry.url)}`);
+	lines.push(`用户名: ${JSON.stringify(entry.username)}`);
+	lines.push(`密码: ${JSON.stringify(entry.password)}`);
+	lines.push(`标签: ${JSON.stringify(entry.tags)}`);
+	lines.push(`备注: ${JSON.stringify(entry.notes)}`);
+	lines.push(`自定义字段: ${JSON.stringify(entry.customFields)}`);
 	
 	return lines.join('\n');
 }
@@ -144,6 +78,7 @@ export function createPasswordTemplate(name: string = '新账密'): PasswordData
  */
 export function clonePasswordData(data: PasswordData): PasswordData {
 	return {
+		id: data.id,
 		name: data.name,
 		url: data.url,
 		username: data.username,

@@ -7,11 +7,17 @@ export interface PasswordCard {
 	title: string;
 	username?: string;
 	password?: string;
+	encryptedPassword?: string;
 	email?: string;
 	url?: string;
 	notes?: string;
 	tags?: string[];
 	customFields?: Record<string, string>;
+	isEncrypted?: boolean;
+	isLocked?: boolean;
+	sourcePath?: string;
+	/** User-defined display name of the configured storage file. */
+	storagePathName?: string;
 	createdAt: number;
 	updatedAt: number;
 }
@@ -21,6 +27,7 @@ export interface PasswordCard {
  * Represents a single password entry with all required fields
  */
 export interface PasswordData {
+	id?: string;
 	name: string;
 	url: string;
 	username: string;
@@ -57,37 +64,34 @@ export interface FilePathConfig {
  */
 export interface PasswordCardManagerSettings {
 	// Storage settings
-	storageFolder: string;
 	storageFilePaths: FilePathConfig[];
 	defaultStoragePath: string;
+	tags: Tag[];
+	favorites: FavoritesData;
 	
 	// Language settings
 	language: 'auto' | 'zh-CN' | 'en-US';
 	
 	// Encryption settings
 	enableEncryption: boolean;
+	encryptionAlgorithm: 'AES-256-GCM';
 	encryptionKeyHint?: string;
-	rememberEncryptionKey: boolean;
+	encryptionKeyVerifier?: string;
 	encryptionKeyTimeout: number;
 	
 	// Security settings
-	autoLockTimeout: number;
 	showPasswordPreview: boolean;
 	clipboardClearTimeout: number;
 	autoHidePassword: boolean;
 	autoHideTimeout: number;
-	passwordStrengthIndicator: boolean;
 	confirmSensitiveActions: boolean;
-	antiScreenshotProtection: boolean;
 	
 	// UI settings
-	defaultCardTemplate: string;
 	cardLayoutPreference: 'grid' | 'list';
 	passwordVisibilityDefault: 'hidden' | 'visible';
 	themeColor: string;
 	
 	// Advanced settings
-	confirmBeforeDelete: boolean;
 	enableAutoBackup: boolean;
 	backupFrequency: number;
 	maxBackupCount: number;

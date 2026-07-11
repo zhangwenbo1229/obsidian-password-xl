@@ -5,13 +5,12 @@
 
 import { PasswordData } from '../types';
 import { serializePassword, serializePasswordFile } from './password-serializer';
-import { parsePasswordFile, parsePasswordEntry } from './password-parser';
+import { parsePasswordFile } from './password-parser';
 import { 
 	encryptPassword, 
 	decryptPassword, 
 	serializeEncryptedData, 
-	deserializeEncryptedData,
-	isEncryptedData 
+	deserializeEncryptedData
 } from './encryption';
 import { getKeyFromSession } from './key-manager';
 
@@ -85,20 +84,7 @@ export async function decryptPasswordField(data: PasswordData): Promise<Password
  * @returns Array with encrypted password fields
  */
 export async function encryptPasswordFields(passwords: PasswordData[]): Promise<PasswordData[]> {
-	const encrypted: PasswordData[] = [];
-	
-	for (const password of passwords) {
-		try {
-			const encryptedData = await encryptPasswordField(password);
-			encrypted.push(encryptedData);
-		} catch (error) {
-			console.error(`Failed to encrypt password for ${password.name}:`, error);
-			// Still include the original data if encryption fails
-			encrypted.push(password);
-		}
-	}
-	
-	return encrypted;
+	return Promise.all(passwords.map((password) => encryptPasswordField(password)));
 }
 
 /**
@@ -136,11 +122,7 @@ export async function serializePasswordWithEncryption(
 	let processData = data;
 	
 	if (encrypt) {
-		try {
-			processData = await encryptPasswordField(data);
-		} catch (error) {
-			console.warn('Encryption failed, saving without encryption:', error);
-		}
+		processData = await encryptPasswordField(data);
 	}
 	
 	return serializePassword(processData);
@@ -159,11 +141,7 @@ export async function serializePasswordFileWithEncryption(
 	let processPasswords = passwords;
 	
 	if (encrypt) {
-		try {
-			processPasswords = await encryptPasswordFields(passwords);
-		} catch (error) {
-			console.warn('Encryption failed, saving without encryption:', error);
-		}
+		processPasswords = await encryptPasswordFields(passwords);
 	}
 	
 	return serializePasswordFile(processPasswords);
@@ -195,12 +173,7 @@ export function isPasswordEncrypted(password: string): boolean {
 		return false;
 	}
 	
-	if (password.startsWith('ENC:')) {
-		const encryptedPart = password.substring(4);
-		return isEncryptedData(encryptedPart);
-	}
-	
-	return false;
+	return password.startsWith('ENC:');
 }
 
 /**
@@ -267,4 +240,17 @@ export async function batchDecryptPasswords(
 	}
 	
 	return results;
+}
+
+export async function decryptStoredPassword(
+	encryptedPassword: string,
+	key: string,
+): Promise<string> {
+	if (!isPasswordEncrypted(encryptedPassword)) {
+		throw new Error('Encrypted password data is invalid.');
+	}
+	return decryptPassword(
+		deserializeEncryptedData(encryptedPassword.substring(4)),
+		key,
+	);
 }

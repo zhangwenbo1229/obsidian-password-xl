@@ -231,9 +231,6 @@ export interface TranslationStrings {
 		
 		// 存储设置
 		storage: string;
-		storageFolder: string;
-		storageFolderDesc: string;
-		storageFolderPlaceholder: string;
 		storageFilePaths: string;
 		addStoragePath: string;
 		addStoragePathDesc: string;
@@ -308,12 +305,8 @@ export interface TranslationStrings {
 		autoHidePasswordDesc: string;
 		autoHideTimeout: string;
 		autoHideTimeoutDesc: string;
-		passwordStrengthIndicator: string;
-		passwordStrengthIndicatorDesc: string;
 		confirmSensitiveActions: string;
 		confirmSensitiveActionsDesc: string;
-		antiScreenshotProtection: string;
-		antiScreenshotProtectionDesc: string;
 		
 		// UI设置
 		ui: string;
@@ -332,11 +325,6 @@ export interface TranslationStrings {
 		greenTheme: string;
 		purpleTheme: string;
 		redTheme: string;
-		defaultCardTemplate: string;
-		defaultCardTemplateDesc: string;
-		defaultTemplate: string;
-		minimalTemplate: string;
-		detailedTemplate: string;
 		
 		// 高级设置
 		advanced: string;
@@ -649,9 +637,6 @@ const zhCN: TranslationStrings = {
 		
 		// 存储设置
 		storage: '存储设置',
-		storageFolder: '存储文件夹',
-		storageFolderDesc: '存储密码卡片的文件夹名称',
-		storageFolderPlaceholder: '密码卡片',
 		storageFilePaths: '存储文件路径',
 		addStoragePath: '添加存储路径',
 		addStoragePathDesc: '添加新的密码存储文件路径',
@@ -726,12 +711,8 @@ const zhCN: TranslationStrings = {
 		autoHidePasswordDesc: '不活动时自动隐藏密码',
 		autoHideTimeout: '自动隐藏超时',
 		autoHideTimeoutDesc: '不活动时隐藏密码的时间（秒）',
-		passwordStrengthIndicator: '密码强度指示器',
-		passwordStrengthIndicatorDesc: '在密码卡片上显示密码强度指示器',
 		confirmSensitiveActions: '确认敏感操作',
 		confirmSensitiveActionsDesc: '对删除卡片等敏感操作显示确认对话框',
-		antiScreenshotProtection: '防截图保护',
-		antiScreenshotProtectionDesc: '启用基础防截图保护（效果有限）',
 		
 		// UI设置
 		ui: '界面设置',
@@ -750,11 +731,6 @@ const zhCN: TranslationStrings = {
 		greenTheme: '绿色',
 		purpleTheme: '紫色',
 		redTheme: '红色',
-		defaultCardTemplate: '默认卡片模板',
-		defaultCardTemplateDesc: '创建新密码卡片时使用的模板',
-		defaultTemplate: '默认',
-		minimalTemplate: '简约',
-		detailedTemplate: '详细',
 		
 		// 高级设置
 		advanced: '高级设置',
@@ -1068,9 +1044,6 @@ const enUS: TranslationStrings = {
 		
 		// Storage settings
 		storage: 'Storage Settings',
-		storageFolder: 'Storage folder',
-		storageFolderDesc: 'Folder name where password cards will be stored',
-		storageFolderPlaceholder: 'Password Cards',
 		storageFilePaths: 'Storage File Paths',
 		addStoragePath: 'Add storage path',
 		addStoragePathDesc: 'Add a new file path for password storage',
@@ -1145,12 +1118,8 @@ const enUS: TranslationStrings = {
 		autoHidePasswordDesc: 'Automatically hide passwords after a period of inactivity',
 		autoHideTimeout: 'Auto-hide timeout',
 		autoHideTimeoutDesc: 'Seconds before hiding password when inactive',
-		passwordStrengthIndicator: 'Password strength indicator',
-		passwordStrengthIndicatorDesc: 'Show password strength indicator on password cards',
 		confirmSensitiveActions: 'Confirm sensitive actions',
 		confirmSensitiveActionsDesc: 'Show confirmation dialog for sensitive operations like deleting cards',
-		antiScreenshotProtection: 'Anti-screenshot protection',
-		antiScreenshotProtectionDesc: 'Enable basic protection against screenshots (limited effectiveness)',
 		
 		// UI settings
 		ui: 'UI Settings',
@@ -1169,11 +1138,6 @@ const enUS: TranslationStrings = {
 		greenTheme: 'Green',
 		purpleTheme: 'Purple',
 		redTheme: 'Red',
-		defaultCardTemplate: 'Default card template',
-		defaultCardTemplateDesc: 'Template to use when creating new password cards',
-		defaultTemplate: 'Default',
-		minimalTemplate: 'Minimal',
-		detailedTemplate: 'Detailed',
 		
 		// Advanced settings
 		advanced: 'Advanced Settings',
@@ -1341,6 +1305,10 @@ export class I18nManager {
 		return this.currentLocale;
 	}
 
+	localize(chinese: string, english: string): string {
+		return this.currentLocale === 'zh-CN' ? chinese : english;
+	}
+
 	/**
 	 * 获取当前语言设置（可能为 'auto'）
 	 */
@@ -1353,11 +1321,11 @@ export class I18nManager {
 	 */
 	t(key: string): string {
 		const keys = key.split('.');
-		let value: any = this.translations.get(this.currentLocale);
+		let value: unknown = this.translations.get(this.currentLocale);
 
 		for (const k of keys) {
 			if (value && typeof value === 'object') {
-				value = value[k];
+				value = (value as Record<string, unknown>)[k];
 			} else {
 				// 如果找不到翻译，返回 key 本身
 				return key;
@@ -1460,6 +1428,10 @@ export function getI18nManager(): I18nManager {
  */
 export function t(key: string): string {
 	return getI18nManager().t(key);
+}
+
+export function localized(chinese: string, english: string): string {
+	return getI18nManager().localize(chinese, english);
 }
 
 /**

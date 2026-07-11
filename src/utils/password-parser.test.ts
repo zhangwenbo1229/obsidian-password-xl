@@ -76,6 +76,14 @@ function testTagParsing() {
 		() => {
 			const result = parseTags('#工作 # 重要');
 			if (result.length !== 2) throw new Error('Should handle spaces');
+		},
+
+		// Test current comma-separated format
+		() => {
+			const result = parseTags('工作, 重要');
+			if (result.length !== 2 || result[0] !== '工作' || result[1] !== '重要') {
+				throw new Error('Should parse non-hashtag tags');
+			}
 		}
 	]);
 }
@@ -95,13 +103,13 @@ function testTagSerialization() {
 		// Test single tag
 		() => {
 			const result = serializeTags(['工作']);
-			if (result !== '#工作') throw new Error('Should serialize to "#工作"');
+			if (result !== '工作') throw new Error('Should serialize without a hashtag');
 		},
 		
 		// Test multiple tags
 		() => {
 			const result = serializeTags(['工作', '重要']);
-			if (result !== '#工作 #重要') throw new Error('Should serialize to "#工作 #重要"');
+			if (result !== '工作, 重要') throw new Error('Should serialize as comma-separated text');
 		}
 	]);
 }
@@ -171,6 +179,22 @@ function testPasswordParsing() {
 		() => {
 			const result = parsePasswordFile('');
 			if (result.length !== 0) throw new Error('Empty content should return empty array');
+		},
+
+		// Test full-width separators and English field aliases
+		() => {
+			const content = `## Mixed format
+URL：https://example.com/account
+username：user@example.com
+password： part:two${' '}
+Tags：#work #important
+Notes：first line
+second line`;
+
+			const result = parsePasswordEntry(content);
+			if (result.url !== 'https://example.com/account') throw new Error('Full-width URL separator mismatch');
+			if (result.password !== 'part:two ') throw new Error('Password containing colon or trailing space was truncated');
+			if (result.notes !== 'first line\nsecond line') throw new Error('Multi-line notes mismatch');
 		}
 	]);
 }
@@ -196,10 +220,10 @@ function testPasswordSerialization() {
 			const result = serializePassword(data);
 			
 			if (!result.includes('## Google账号')) throw new Error('Should include header');
-			if (!result.includes('地址: https://google.com')) throw new Error('Should include URL');
-			if (!result.includes('用户名: user@gmail.com')) throw new Error('Should include username');
-			if (!result.includes('密码: mypassword123')) throw new Error('Should include password');
-			if (!result.includes('标签: #工作 #重要')) throw new Error('Should include tags');
+			if (!result.includes('地址: "https://google.com"')) throw new Error('Should include URL');
+			if (!result.includes('用户名: "user@gmail.com"')) throw new Error('Should include username');
+			if (!result.includes('密码: "mypassword123"')) throw new Error('Should include password');
+			if (!result.includes('标签: ["工作","重要"]')) throw new Error('Should include tags');
 		},
 		
 		// Test serialization with custom fields
@@ -219,11 +243,8 @@ function testPasswordSerialization() {
 			
 			const result = serializePassword(data);
 			
-			if (!result.includes('安全问题: 母亲的姓氏')) {
-				throw new Error('Should include custom field 1');
-			}
-			if (!result.includes('备用邮箱: backup@email.com')) {
-				throw new Error('Should include custom field 2');
+			if (!result.includes('自定义字段: {"安全问题":"母亲的姓氏","备用邮箱":"backup@email.com"}')) {
+				throw new Error('Should include custom fields');
 			}
 		},
 		

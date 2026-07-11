@@ -5,11 +5,9 @@ export interface SecuritySettings {
 	autoHideTimeout: number;
 	clipboardAutoClear: boolean;
 	clipboardClearDelay: number;
-	passwordStrengthIndicator: boolean;
 	autoLockOnInactivity: boolean;
 	autoLockTimeout: number;
 	confirmSensitiveActions: boolean;
-	antiScreenshotProtection: boolean;
 }
 
 export interface SecurityConfig {
@@ -21,11 +19,12 @@ export interface SecurityConfig {
 export class SecurityManager {
 	private settings: SecuritySettings;
 	private activityTimer: number | null = null;
+	private autoLockTimer: number | null = null;
 	private clipboardTimer: number | null = null;
 	private config: SecurityConfig;
-	private lastActivityTime: number = Date.now();
 	private isPasswordVisible: boolean = false;
 	private currentPasswordField: string | null = null;
+	private readonly activityHandler = (): void => this.recordActivity();
 
 	constructor(settings: SecuritySettings, config: SecurityConfig = {}) {
 		this.settings = settings;
@@ -39,7 +38,9 @@ export class SecurityManager {
 	}
 
 	copyToClipboard(text: string, fieldType: 'password' | 'username' | 'other'): void {
-		navigator.clipboard.writeText(text);
+		void navigator.clipboard.writeText(text).catch(() => {
+			new Notice('Failed to copy to clipboard');
+		});
 
 		if (this.config.onClipboardCopy) {
 			this.config.onClipboardCopy(fieldType);
@@ -54,7 +55,7 @@ export class SecurityManager {
 
 	private scheduleClipboardClear(): void {
 		if (this.clipboardTimer) {
-			clearTimeout(this.clipboardTimer);
+			window.clearTimeout(this.clipboardTimer);
 		}
 
 		const delayMs = this.settings.clipboardClearDelay * 1000;
@@ -65,7 +66,7 @@ export class SecurityManager {
 	}
 
 	private clearClipboard(): void {
-		navigator.clipboard.writeText('');
+		void navigator.clipboard.writeText('').catch(() => undefined);
 		new Notice('Clipboard cleared');
 	}
 
@@ -92,7 +93,7 @@ export class SecurityManager {
 
 	private schedulePasswordHide(): void {
 		if (this.activityTimer) {
-			clearTimeout(this.activityTimer);
+			window.clearTimeout(this.activityTimer);
 		}
 
 		const timeoutMs = this.settings.autoHideTimeout * 1000;
@@ -111,33 +112,36 @@ export class SecurityManager {
 	}
 
 	recordActivity(): void {
-		this.lastActivityTime = Date.now();
-
 		if (this.settings.autoHidePassword && this.isPasswordVisible) {
 			this.resetPasswordHideTimer();
 		}
 
 		if (this.settings.autoLockOnInactivity) {
-			this.checkAutoLock();
+			this.scheduleAutoLock();
 		}
 	}
 
 	private resetPasswordHideTimer(): void {
 		if (this.activityTimer) {
-			clearTimeout(this.activityTimer);
+			window.clearTimeout(this.activityTimer);
 		}
 		this.schedulePasswordHide();
 	}
 
-	private checkAutoLock(): void {
-		const inactivityMs = Date.now() - this.lastActivityTime;
-		const timeoutMs = this.settings.autoLockTimeout * 60 * 1000;
-
-		if (inactivityMs >= timeoutMs) {
-			if (this.config.onAutoLock) {
-				this.config.onAutoLock();
-			}
+	private scheduleAutoLock(): void {
+		if (this.autoLockTimer) {
+			window.clearTimeout(this.autoLockTimer);
 		}
+
+		const timeoutMs = this.settings.autoLockTimeout * 60 * 1000;
+		if (timeoutMs <= 0) {
+			return;
+		}
+
+		this.autoLockTimer = window.setTimeout(() => {
+			this.forceHideAllPasswords();
+			this.config.onAutoLock?.();
+		}, timeoutMs);
 	}
 
 	private setupActivityDetection(): void {
@@ -146,17 +150,25 @@ export class SecurityManager {
 		const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'];
 		
 		events.forEach(event => {
-			window.addEventListener(event, () => this.recordActivity(), { passive: true });
+			window.addEventListener(event, this.activityHandler, { passive: true });
 		});
+
+		if (this.settings.autoLockOnInactivity) {
+			this.scheduleAutoLock();
+		}
 	}
 
 	private restartActivityDetection(): void {
 		if (this.activityTimer) {
-			clearTimeout(this.activityTimer);
+			window.clearTimeout(this.activityTimer);
 		}
-		
-		if (this.settings.autoHidePassword || this.settings.autoLockOnInactivity) {
-			this.lastActivityTime = Date.now();
+		if (this.autoLockTimer) {
+			window.clearTimeout(this.autoLockTimer);
+			this.autoLockTimer = null;
+		}
+
+		if (this.settings.autoLockOnInactivity) {
+			this.scheduleAutoLock();
 		}
 	}
 
@@ -214,43 +226,21 @@ export class SecurityManager {
 		return confirmed;
 	}
 
-	enableAntiScreenshotProtection(): void {
-		if (!this.settings.antiScreenshotProtection || typeof document === 'undefined') {
-			return;
-		}
-
-		const style = document.createElement('style');
-		style.textContent = `
-			.password-card-sensitive {
-				user-select: none;
-				-webkit-user-select: none;
-				-moz-user-select: none;
-				-ms-user-select: none;
-			}
-			
-			.password-card::selection {
-				background: transparent;
-			}
-			
-			.password-card::-moz-selection {
-				background: transparent;
-			}
-		`;
-		document.head.appendChild(style);
-	}
-
 	destroy(): void {
 		if (this.activityTimer) {
-			clearTimeout(this.activityTimer);
+			window.clearTimeout(this.activityTimer);
+		}
+		if (this.autoLockTimer) {
+			window.clearTimeout(this.autoLockTimer);
 		}
 		
 		if (this.clipboardTimer) {
-			clearTimeout(this.clipboardTimer);
+			window.clearTimeout(this.clipboardTimer);
 		}
 
 		const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'];
 		events.forEach(event => {
-			window.removeEventListener(event, () => this.recordActivity());
+			window.removeEventListener(event, this.activityHandler);
 		});
 	}
 
@@ -280,10 +270,8 @@ export function createDefaultSecuritySettings(): SecuritySettings {
 		autoHideTimeout: 30,
 		clipboardAutoClear: true,
 		clipboardClearDelay: 30,
-		passwordStrengthIndicator: true,
 		autoLockOnInactivity: false,
 		autoLockTimeout: 5,
 		confirmSensitiveActions: true,
-		antiScreenshotProtection: false
 	};
 }

@@ -3,14 +3,27 @@ import { Tag, TagTreeNode, TagFilterConfig, TagStatistics, PasswordCard } from '
 export class TagManager {
 	private tags: Map<string, Tag> = new Map();
 	private tagTree: TagTreeNode[] = [];
+	private collapsedTagIds = new Set<string>();
 	private filterConfig: TagFilterConfig = {
 		selectedTags: [],
 		filterMode: 'OR',
 		includeUntagged: false
 	};
+	private onChange?: (tags: Tag[]) => void;
 
-	constructor() {
-		this.initializeDefaultTags();
+	constructor(initialTags: Tag[] = [], onChange?: (tags: Tag[]) => void) {
+		this.onChange = onChange;
+		if (initialTags.length > 0) {
+			initialTags.forEach((tag) => this.tags.set(tag.id, { ...tag }));
+			this.buildTagTree();
+		} else {
+			this.initializeDefaultTags();
+			this.persist();
+		}
+	}
+
+	private persist(): void {
+		this.onChange?.(Array.from(this.tags.values()).map((tag) => ({ ...tag })));
 	}
 
 	private initializeDefaultTags(): void {
@@ -55,7 +68,7 @@ export class TagManager {
 	}
 
 	private generateTagId(): string {
-		return `tag-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+		return `tag-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`;
 	}
 
 	getAllTags(): Tag[] {
@@ -84,7 +97,11 @@ export class TagManager {
 		};
 
 		this.tags.set(newTag.id, newTag);
+		if (newTag.parentId) {
+			this.collapsedTagIds.delete(newTag.parentId);
+		}
 		this.buildTagTree();
+		this.persist();
 		return newTag;
 	}
 
@@ -107,6 +124,7 @@ export class TagManager {
 
 		this.tags.set(tagId, updatedTag);
 		this.buildTagTree();
+		this.persist();
 		return updatedTag;
 	}
 
@@ -114,6 +132,7 @@ export class TagManager {
 		if (!this.tags.has(tagId)) return false;
 
 		this.tags.delete(tagId);
+		this.collapsedTagIds.delete(tagId);
 
 		this.tags.forEach(tag => {
 			if (tag.parentId === tagId) {
@@ -123,6 +142,7 @@ export class TagManager {
 
 		this.filterConfig.selectedTags = this.filterConfig.selectedTags.filter(id => id !== tagId);
 		this.buildTagTree();
+		this.persist();
 		return true;
 	}
 
@@ -139,6 +159,7 @@ export class TagManager {
 		tag.parentId = newParentId;
 		tag.updatedAt = Date.now();
 		this.buildTagTree();
+		this.persist();
 		return true;
 	}
 
@@ -168,7 +189,7 @@ export class TagManager {
 			treeNodes.set(tag.id, {
 				tag,
 				children: [],
-				expanded: true,
+				expanded: !this.collapsedTagIds.has(tag.id),
 				checked: this.filterConfig.selectedTags.includes(tag.id),
 				visible: true
 			});
@@ -226,7 +247,16 @@ export class TagManager {
 	}
 
 	setTagExpanded(tagId: string, expanded: boolean): void {
+		if (expanded) {
+			this.collapsedTagIds.delete(tagId);
+		} else {
+			this.collapsedTagIds.add(tagId);
+		}
 		this.updateTreeExpandedState(this.tagTree, tagId, expanded);
+	}
+
+	isTagExpanded(tagId: string): boolean {
+		return !this.collapsedTagIds.has(tagId);
 	}
 
 	private updateTreeExpandedState(nodes: TagTreeNode[], tagId: string, expanded: boolean): void {
@@ -319,8 +349,6 @@ export class TagManager {
 
 	getTagStatistics(): TagStatistics[] {
 		const stats: TagStatistics[] = [];
-		const tagRelations = new Map<string, Set<string>>();
-
 		this.tags.forEach((tag, tagId) => {
 			stats.push({
 				tagId,
@@ -353,21 +381,30 @@ export class TagManager {
 
 	importTags(jsonData: string): boolean {
 		try {
-			const data = JSON.parse(jsonData);
-			if (!data.tags || !Array.isArray(data.tags)) {
+			const parsed: unknown = JSON.parse(jsonData);
+			if (typeof parsed !== 'object' || parsed === null) return false;
+			const data = parsed as { tags?: unknown; filterConfig?: Partial<TagFilterConfig> };
+			if (!Array.isArray(data.tags)) {
 				return false;
 			}
 
 			this.tags.clear();
-			data.tags.forEach((tagData: Tag) => {
-				this.tags.set(tagData.id, tagData);
-			});
+			for (const tagData of data.tags) {
+				if (
+					typeof tagData !== 'object' || tagData === null ||
+					typeof (tagData as { id?: unknown }).id !== 'string' ||
+					typeof (tagData as { name?: unknown }).name !== 'string'
+				) return false;
+				const tag = tagData as Tag;
+				this.tags.set(tag.id, { ...tag });
+			}
 
 			if (data.filterConfig) {
 				this.filterConfig = { ...this.filterConfig, ...data.filterConfig };
 			}
 
 			this.buildTagTree();
+			this.persist();
 			return true;
 		} catch (error) {
 			console.error('Failed to import tags:', error);
@@ -420,6 +457,7 @@ export class TagManager {
 
 		if (deletedTagIds.length > 0) {
 			this.buildTagTree();
+			this.persist();
 		}
 
 		return deletedTagIds;
@@ -437,6 +475,7 @@ export class TagManager {
 
 		this.filterConfig.selectedTags = this.filterConfig.selectedTags.filter(id => id !== sourceTagId);
 		this.buildTagTree();
+		this.persist();
 		return true;
 	}
 
@@ -455,6 +494,7 @@ export class TagManager {
 
 		this.tags.set(clonedTag.id, clonedTag);
 		this.buildTagTree();
+		this.persist();
 		return clonedTag;
 	}
 

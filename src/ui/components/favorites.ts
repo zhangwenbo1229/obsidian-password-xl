@@ -1,6 +1,7 @@
 import { FavoriteItem, FavoritesConfig } from '../../types';
 import { FavoritesManager } from '../../utils/favorites-manager';
 import { t } from '../../utils/i18n';
+import { setupPointerDrag } from '../../utils/pointer-drag';
 
 export interface FavoritesComponentCallbacks {
 	onLocateCard: (cardId: string) => void;
@@ -17,6 +18,7 @@ export class FavoritesComponent {
 	isDragging = false;
 	draggedItem: HTMLElement | null = null;
 	dragPlaceholder: HTMLElement | null = null;
+	private pointerDragCleanup: (() => void) | null = null;
 
 	constructor(
 		container: HTMLElement,
@@ -37,23 +39,25 @@ export class FavoritesComponent {
 	}
 
 	render(): HTMLElement {
+		this.pointerDragCleanup?.();
+		this.pointerDragCleanup = null;
 		this.container.empty();
 		this.container.addClass('favorites-component');
 
 		const wrapper = this.container.createDiv('favorites-wrapper');
 
 		const header = wrapper.createDiv('favorites-header');
-		const title = header.createEl('h3', { text: t('favorites.title') });
-		const stats = header.createDiv('favorites-stats');
+		header.createEl('h3', { text: '收藏' });
 
 		if (this.config.showStatistics) {
+			const stats = header.createDiv('favorites-stats');
 			this.updateStatistics(stats);
 		}
 
 		this.favoritesList = wrapper.createDiv('favorites-list');
 		this.setupDragDrop();
 
-		this.refreshFavorites();
+		this.refresh();
 
 		return this.container;
 	}
@@ -74,7 +78,7 @@ export class FavoritesComponent {
 		`;
 	}
 
-	private refreshFavorites(): void {
+	refresh(): void {
 		if (!this.favoritesList) return;
 
 		this.favoritesList.empty();
@@ -104,7 +108,7 @@ export class FavoritesComponent {
 	}
 
 	private renderFavoriteItem(favorite: FavoriteItem, index: number): HTMLElement {
-		const item = document.createElement('div');
+		const item = createDiv();
 		item.className = 'favorite-item';
 		item.setAttribute('data-card-id', favorite.cardId);
 		item.setAttribute('data-order', favorite.order.toString());
@@ -127,7 +131,7 @@ export class FavoritesComponent {
 		icon.innerHTML = '⭐';
 
 		const info = content.createDiv('favorite-info');
-		const title = info.createEl('div', { 
+		info.createDiv({
 			text: favorite.cardTitle,
 			cls: 'favorite-title'
 		});
@@ -151,7 +155,7 @@ export class FavoritesComponent {
 		locateBtn.addEventListener('click', (e) => {
 			e.stopPropagation();
 			this.callbacks.onLocateCard(favorite.cardId);
-			this.favoritesManager.updateFavoriteAccess(favorite.cardId);
+			void this.favoritesManager.updateFavoriteAccess(favorite.cardId);
 		});
 
 		const removeBtn = actions.createEl('button', {
@@ -166,12 +170,12 @@ export class FavoritesComponent {
 		`;
 		removeBtn.addEventListener('click', (e) => {
 			e.stopPropagation();
-			this.removeItem(favorite.cardId, item);
+			void this.removeItem(favorite.cardId, item);
 		});
 
 		item.addEventListener('click', () => {
 			this.callbacks.onLocateCard(favorite.cardId);
-			this.favoritesManager.updateFavoriteAccess(favorite.cardId);
+			void this.favoritesManager.updateFavoriteAccess(favorite.cardId);
 		});
 
 		item.addEventListener('contextmenu', (e) => {
@@ -210,6 +214,28 @@ export class FavoritesComponent {
 		this.favoritesList.addEventListener('dragover', this.handleDragOver.bind(this));
 		this.favoritesList.addEventListener('drop', this.handleDrop.bind(this));
 		this.favoritesList.addEventListener('dragend', this.handleDragEnd.bind(this));
+		this.pointerDragCleanup = setupPointerDrag({
+			container: this.favoritesList,
+			itemSelector: '.favorite-item[data-card-id]',
+			handleSelector: '.favorite-drag-handle',
+			getDropPosition: ({ target, clientY }) => {
+				const rect = target.getBoundingClientRect();
+				return clientY >= rect.top + rect.height / 2 ? 'after' : 'before';
+			},
+			onDrop: ({ source, target, position }) => {
+				if (!target) return;
+				if (position === 'after') target.after(source);
+				else target.before(source);
+				const cardIds = Array.from(
+					this.favoritesList?.querySelectorAll<HTMLElement>('.favorite-item[data-card-id]') ?? [],
+				).map((item) => item.dataset.cardId).filter((id): id is string => Boolean(id));
+				if (cardIds.length > 0) {
+					void this.favoritesManager.reorderFavorites(cardIds);
+					this.callbacks.onReorderFavorites(cardIds);
+					this.refresh();
+				}
+			},
+		});
 	}
 
 	private handleDragStart(e: Event): void {
@@ -261,7 +287,7 @@ export class FavoritesComponent {
 			.filter((id): id is string => id !== null);
 
 		if (newOrder.length > 0) {
-			this.favoritesManager.reorderFavorites(newOrder);
+			void this.favoritesManager.reorderFavorites(newOrder);
 			this.callbacks.onReorderFavorites(newOrder);
 		}
 	}
@@ -274,23 +300,25 @@ export class FavoritesComponent {
 			this.draggedItem = null;
 		}
 
-		this.refreshFavorites();
+		this.refresh();
 	}
 
 	private async removeItem(cardId: string, item: HTMLElement): Promise<void> {
 		item.classList.add('removing');
 		
-		await new Promise(resolve => setTimeout(resolve, 200));
+		await new Promise(resolve => window.setTimeout(resolve, 200));
 		
-		this.favoritesManager.removeFavorite(cardId);
+		await this.favoritesManager.removeFavorite(cardId);
 		this.callbacks.onRemoveFavorite(cardId);
 		
-		this.refreshFavorites();
+		this.refresh();
 	}
 
 	private showContextMenu(event: MouseEvent, favorite: FavoriteItem): void {
-		const menu = document.createElement('div');
+		this.hideContextMenu();
+		const menu = createDiv();
 		menu.className = 'favorites-context-menu';
+		menu.setAttribute('role', 'menu');
 		menu.style.position = 'absolute';
 		menu.style.left = `${event.pageX}px`;
 		menu.style.top = `${event.pageY}px`;
@@ -301,32 +329,48 @@ export class FavoritesComponent {
 				icon: '📍',
 				action: () => {
 					this.callbacks.onLocateCard(favorite.cardId);
-					this.favoritesManager.updateFavoriteAccess(favorite.cardId);
+					void this.favoritesManager.updateFavoriteAccess(favorite.cardId);
 				}
 			},
 			{
 				label: t('favorites.removeFromFavorites'),
 				icon: '🗑️',
 				action: () => {
-					this.favoritesManager.removeFavorite(favorite.cardId);
+					void this.favoritesManager.removeFavorite(favorite.cardId);
 					this.callbacks.onRemoveFavorite(favorite.cardId);
-					this.refreshFavorites();
+					this.refresh();
 				}
 			}
 		];
 
 		actions.forEach(actionConfig => {
 			const menuItem = menu.createDiv('context-menu-item');
-			menuItem.innerHTML = `<span class="menu-icon">${actionConfig.icon}</span>${actionConfig.label}`;
+			menuItem.setAttribute('role', 'menuitem');
+			menuItem.tabIndex = 0;
+			menuItem.createSpan({ cls: 'menu-icon', text: actionConfig.icon });
+			menuItem.appendText(actionConfig.label);
 			menuItem.addEventListener('click', () => {
 				actionConfig.action();
 				this.hideContextMenu();
 			});
+			menuItem.addEventListener('keydown', (keyboardEvent) => {
+				if (keyboardEvent.key === 'Enter' || keyboardEvent.key === ' ') {
+					keyboardEvent.preventDefault();
+					menuItem.click();
+				}
+			});
 		});
 
 		document.body.appendChild(menu);
+		menu.addEventListener('keydown', (keyboardEvent) => {
+			if (keyboardEvent.key === 'Escape') {
+				keyboardEvent.preventDefault();
+				this.hideContextMenu();
+			}
+		});
+		menu.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
 
-		setTimeout(() => {
+		window.setTimeout(() => {
 			document.addEventListener('click', this.hideContextMenu, { once: true });
 		}, 0);
 	}
@@ -344,7 +388,7 @@ export class FavoritesComponent {
 			item.classList.add('highlighted');
 			item.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 			
-			setTimeout(() => {
+			window.setTimeout(() => {
 				item.classList.remove('highlighted');
 			}, 2000);
 		}
@@ -352,10 +396,12 @@ export class FavoritesComponent {
 
 	updateFavoriteCard(cardId: string, newTitle: string): void {
 		this.favoritesManager.updateFavoriteTitle(cardId, newTitle);
-		this.refreshFavorites();
+		this.refresh();
 	}
 
 	destroy(): void {
+		this.pointerDragCleanup?.();
+		this.pointerDragCleanup = null;
 		this.container.empty();
 		this.favoritesList = null;
 		this.draggedItem = null;

@@ -3,8 +3,6 @@
  * Handles secure key storage, validation, and session management
  */
 
-import { hashPassword } from './encryption';
-
 export interface KeyHint {
 	id: string;
 	hint: string;
@@ -19,9 +17,9 @@ export interface KeyValidationResult {
 	warnings: string[];
 }
 
-const SESSION_STORAGE_KEY = 'password-xl-key-session';
 const KEY_HINT_STORAGE_KEY = 'password-xl-key-hints';
 const MIN_KEY_LENGTH = 12;
+let activeEncryptionKey: string | null = null;
 
 /**
  * Validates encryption key strength and provides feedback
@@ -50,7 +48,7 @@ export function validateEncryptionKey(key: string): KeyValidationResult {
 	const hasUpperCase = /[A-Z]/.test(key);
 	const hasLowerCase = /[a-z]/.test(key);
 	const hasNumbers = /\d/.test(key);
-	const hasSpecialChars = /[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(key);
+	const hasSpecialChars = /[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(key);
 	const hasSpaces = /\s/.test(key);
 
 	const varietyCount = [hasUpperCase, hasLowerCase, hasNumbers, hasSpecialChars].filter(Boolean).length;
@@ -84,13 +82,10 @@ export function validateEncryptionKey(key: string): KeyValidationResult {
 
 /**
  * Creates a key hint for password recovery (stored, not the actual key)
- * @param key The encryption key
  * @param hint The user-provided hint
  * @returns Key hint object
  */
-export function createKeyHint(key: string, hint: string): KeyHint {
-	const keyHash = hashPassword(key);
-	
+export function createKeyHint(hint: string): KeyHint {
 	return {
 		id: Date.now().toString(),
 		hint: hint.trim(),
@@ -120,7 +115,21 @@ export function storeKeyHint(keyHint: KeyHint): void {
 export function getStoredKeyHints(): KeyHint[] {
 	try {
 		const stored = localStorage.getItem(KEY_HINT_STORAGE_KEY);
-		return stored ? JSON.parse(stored) : [];
+		if (!stored) {
+			return [];
+		}
+		const parsed: unknown = JSON.parse(stored);
+		if (!Array.isArray(parsed)) {
+			return [];
+		}
+		return parsed.filter((hint): hint is KeyHint => (
+			typeof hint === 'object' &&
+			hint !== null &&
+			typeof (hint as KeyHint).id === 'string' &&
+			typeof (hint as KeyHint).hint === 'string' &&
+			typeof (hint as KeyHint).created === 'number' &&
+			typeof (hint as KeyHint).lastUsed === 'number'
+		));
 	} catch (error) {
 		console.error('Failed to retrieve key hints:', error);
 		return [];
@@ -139,15 +148,11 @@ export function clearKeyHints(): void {
 }
 
 /**
- * Stores encryption key in session storage (temporary, cleared on browser close)
+ * Stores the encryption key in process memory only.
  * @param key The encryption key to store
  */
 export function storeKeyInSession(key: string): void {
-	try {
-		sessionStorage.setItem(SESSION_STORAGE_KEY, key);
-	} catch (error) {
-		console.error('Failed to store key in session:', error);
-	}
+	activeEncryptionKey = key;
 }
 
 /**
@@ -155,23 +160,14 @@ export function storeKeyInSession(key: string): void {
  * @returns The stored encryption key or null if not found
  */
 export function getKeyFromSession(): string | null {
-	try {
-		return sessionStorage.getItem(SESSION_STORAGE_KEY);
-	} catch (error) {
-		console.error('Failed to retrieve key from session:', error);
-		return null;
-	}
+	return activeEncryptionKey;
 }
 
 /**
  * Clears encryption key from session storage
  */
 export function clearKeyFromSession(): void {
-	try {
-		sessionStorage.removeItem(SESSION_STORAGE_KEY);
-	} catch (error) {
-		console.error('Failed to clear key from session:', error);
-	}
+	activeEncryptionKey = null;
 }
 
 /**
@@ -275,7 +271,7 @@ export class KeyManager {
 		storeKeyInSession(key);
 
 		if (this.keyTimeout) {
-			clearTimeout(this.keyTimeout);
+			window.clearTimeout(this.keyTimeout);
 		}
 
 		if (autoLockMs > 0) {
@@ -312,7 +308,7 @@ export class KeyManager {
 		clearKeyFromSession();
 		
 		if (this.keyTimeout) {
-			clearTimeout(this.keyTimeout);
+			window.clearTimeout(this.keyTimeout);
 			this.keyTimeout = null;
 		}
 	}
@@ -322,11 +318,12 @@ export class KeyManager {
 	 * @param autoLockMs Auto-lock timeout in milliseconds
 	 */
 	refreshKeyTimer(autoLockMs: number = this.AUTO_LOCK_DEFAULT): void {
+		if (this.keyTimeout) {
+			window.clearTimeout(this.keyTimeout);
+			this.keyTimeout = null;
+		}
+
 		if (this.currentKey && autoLockMs > 0) {
-			if (this.keyTimeout) {
-				clearTimeout(this.keyTimeout);
-			}
-			
 			this.keyTimeout = window.setTimeout(() => {
 				this.clearKey();
 			}, autoLockMs);

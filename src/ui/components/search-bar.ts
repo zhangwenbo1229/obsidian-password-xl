@@ -1,6 +1,7 @@
-import { SearchEngine, DebouncedSearch, SearchOptions, SearchResult, SearchStats } from '../../utils/search-engine';
+import { SearchEngine, SearchOptions, SearchResult, SearchStats } from '../../utils/search-engine';
 import { PerformanceOptimizer } from '../../utils/performance-optimizer';
 import { t } from '../../utils/i18n';
+import { PasswordCard } from '../../types';
 
 export interface SearchBarConfig {
 	placeholder?: string;
@@ -17,6 +18,7 @@ export interface SearchBarConfig {
 export interface SearchBarEvents {
 	onSearch: (results: SearchResult[], stats: SearchStats) => void;
 	onClear: () => void;
+	onQueryChange?: (query: string) => void;
 	onFocus?: () => void;
 	onBlur?: () => void;
 }
@@ -26,11 +28,8 @@ export class SearchBarComponent {
 	private searchInput!: HTMLInputElement;
 	private clearButton: HTMLButtonElement | null = null;
 	private resultsIndicator: HTMLElement | null = null;
-	private optionsButton: HTMLButtonElement | null = null;
-	private optionsPanel: HTMLElement | null = null;
-	private debouncedSearch: DebouncedSearch;
 	private currentQuery = '';
-	private isOptionsVisible = false;
+	private documentKeydownHandler: ((event: KeyboardEvent) => void) | null = null;
 	
 	private config: Required<SearchBarConfig>;
 	private events: SearchBarEvents;
@@ -64,7 +63,6 @@ export class SearchBarComponent {
 			searchMode: this.config.searchMode
 		};
 
-		this.debouncedSearch = new DebouncedSearch(this.config.debounceTime);
 		this.render();
 		this.setupEventListeners();
 		this.setupShortcuts();
@@ -100,94 +98,14 @@ export class SearchBarComponent {
 			</svg>
 		`;
 		this.clearButton.setAttribute('aria-label', t('search.clearSearch'));
-		this.clearButton.style.display = 'none';
+		this.clearButton.addClass('password-xl-hidden');
 
-		this.optionsButton = searchBarWrapper.createEl('button', {
-			cls: 'search-options-button'
-		});
-		this.optionsButton.innerHTML = `
-			<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-				<circle cx="12" cy="12" r="1"></circle>
-				<circle cx="12" cy="5" r="1"></circle>
-				<circle cx="12" cy="19" r="1"></circle>
-			</svg>
-		`;
-		this.optionsButton.setAttribute('aria-label', t('search.advancedSearch'));
-
-		const searchActions = this.container.createDiv('search-actions');
-		
 		if (this.config.showResultsCount) {
+			const searchActions = this.container.createDiv('search-actions');
 			this.resultsIndicator = searchActions.createDiv('search-results-indicator');
 			this.resultsIndicator.textContent = t('search.searchIn');
 		}
 
-		if (this.config.showShortcuts && this.config.enableShortcuts) {
-			const shortcutsHint = searchActions.createDiv('search-shortcuts');
-			shortcutsHint.innerHTML = `
-				<span class="shortcut-key">Ctrl</span>
-				<span class="shortcut-key">F</span>
-				<span class="shortcut-text">to focus</span>
-			`;
-		}
-
-		this.renderOptionsPanel();
-	}
-
-	private renderOptionsPanel() {
-		this.optionsPanel = this.container.createDiv('search-options-panel');
-		this.optionsPanel.style.display = 'none';
-
-		const searchModes = this.optionsPanel.createDiv('search-option-group');
-		searchModes.innerHTML = `<div class="search-option-label">${t('search.advancedSearch')}</div>`;
-		
-		const modes = [
-			{ value: 'contains', label: t('search.searchIn') },
-			{ value: 'exact', label: t('common.search') },
-			{ value: 'fuzzy', label: t('search.searchIn') }
-		];
-
-		modes.forEach(mode => {
-			const modeButton = searchModes.createEl('button', {
-				cls: `search-mode-btn ${this.options.searchMode === mode.value ? 'active' : ''}`,
-				text: mode.label
-			});
-			modeButton.addEventListener('click', () => this.setSearchMode(mode.value as any));
-		});
-
-		const searchOptions = this.optionsPanel.createDiv('search-option-group');
-		searchOptions.innerHTML = `<div class="search-option-label">${t('search.advancedSearch')}</div>`;
-
-		const caseSensitiveOption = this.createSearchOption(searchOptions, t('search.caseSensitive'), this.options.caseSensitive ?? false);
-		caseSensitiveOption.addEventListener('change', (e) => {
-			this.setCaseSensitive((e.target as HTMLInputElement).checked);
-		});
-
-		const wholeWordOption = this.createSearchOption(searchOptions, t('common.search'), this.options.wholeWord ?? false);
-		wholeWordOption.addEventListener('change', (e) => {
-			this.setWholeWord((e.target as HTMLInputElement).checked);
-		});
-
-		const regexOption = this.createSearchOption(searchOptions, t('search.regex'), this.options.regexMode ?? false);
-		regexOption.addEventListener('change', (e) => {
-			this.setRegexMode((e.target as HTMLInputElement).checked);
-		});
-	}
-
-	private createSearchOption(container: HTMLElement, label: string, checked: boolean): HTMLInputElement {
-		const option = container.createDiv('search-option');
-		
-		const checkbox = option.createEl('input', {
-			type: 'checkbox',
-			cls: 'search-option-checkbox'
-		});
-		checkbox.checked = checked;
-		
-		const labelElement = option.createEl('label', {
-			cls: 'search-option-label-text',
-			text: label
-		});
-		
-		return checkbox;
 	}
 
 	private setupEventListeners() {
@@ -214,38 +132,25 @@ export class SearchBarComponent {
 			this.clearSearch();
 		});
 
-		this.optionsButton?.addEventListener('click', (e) => {
-			e.stopPropagation();
-			this.toggleOptions();
-		});
-
-		document.addEventListener('click', (e) => {
-			if (this.isOptionsVisible && !this.optionsPanel?.contains(e.target as Node)) {
-				this.hideOptions();
-			}
-		});
-
-		this.optionsPanel?.addEventListener('click', (e) => {
-			e.stopPropagation();
-		});
 	}
 
 	private setupShortcuts() {
 		if (!this.config.enableShortcuts) return;
 
-		document.addEventListener('keydown', (e) => {
+		this.documentKeydownHandler = (e) => {
 			if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
 				e.preventDefault();
 				this.focus();
 			}
-		});
+		};
+		document.addEventListener('keydown', this.documentKeydownHandler);
 	}
 
 	private handleSearchInput(query: string) {
 		this.currentQuery = query;
 		
 		if (this.clearButton) {
-			this.clearButton.style.display = query.length > 0 ? 'flex' : 'none';
+			this.clearButton.toggleClass('password-xl-hidden', query.length === 0);
 		}
 
 		if (query.trim().length === 0) {
@@ -258,14 +163,10 @@ export class SearchBarComponent {
 			this.resultsIndicator.textContent = 'Searching...';
 		}
 
-		const debouncedSearch = PerformanceOptimizer.searchDebounce((searchQuery: string) => {
-			this.debouncedSearch.searchImmediate([], searchQuery, this.options);
-		}, this.config.debounceTime);
-		
-		debouncedSearch(query);
+		this.events.onQueryChange?.(query);
 	}
 
-	public performSearch(cards: any[]) {
+	public performSearch(cards: PasswordCard[]) {
 		if (this.currentQuery.trim().length === 0) {
 			this.events.onClear();
 			return;
@@ -273,8 +174,6 @@ export class SearchBarComponent {
 
 		const { results, stats } = PerformanceOptimizer.measureSearchTime(() => {
 			return SearchEngine.searchWithStats(cards, this.currentQuery, this.options);
-		}, (searchTime) => {
-			console.log(`Search completed in ${searchTime.toFixed(2)}ms`);
 		});
 		
 		this.updateResultsIndicator(stats.matchedCards, stats.totalCards);
@@ -296,71 +195,6 @@ export class SearchBarComponent {
 		}
 	}
 
-	private toggleOptions() {
-		if (this.isOptionsVisible) {
-			this.hideOptions();
-		} else {
-			this.showOptions();
-		}
-	}
-
-	private showOptions() {
-		this.isOptionsVisible = true;
-		if (this.optionsPanel) {
-			this.optionsPanel.classList.add('visible');
-			this.optionsPanel.style.display = 'block';
-		}
-		if (this.optionsButton) {
-			this.optionsButton.classList.add('active');
-		}
-	}
-
-	private hideOptions() {
-		this.isOptionsVisible = false;
-		if (this.optionsPanel) {
-			this.optionsPanel.classList.remove('visible');
-			this.optionsPanel.style.display = 'none';
-		}
-		if (this.optionsButton) {
-			this.optionsButton.classList.remove('active');
-		}
-	}
-
-	public setSearchMode(mode: 'contains' | 'exact' | 'fuzzy') {
-		this.options.searchMode = mode;
-		
-		const modeButtons = this.optionsPanel?.querySelectorAll('.search-mode-btn');
-		modeButtons?.forEach(btn => {
-			btn.classList.remove('active');
-			if (btn.textContent?.toLowerCase().includes(mode.toLowerCase())) {
-				btn.classList.add('active');
-			}
-		});
-
-		this.refreshSearch();
-	}
-
-	public setCaseSensitive(enabled: boolean) {
-		this.options.caseSensitive = enabled;
-		this.refreshSearch();
-	}
-
-	public setWholeWord(enabled: boolean) {
-		this.options.wholeWord = enabled;
-		this.refreshSearch();
-	}
-
-	public setRegexMode(enabled: boolean) {
-		this.options.regexMode = enabled;
-		this.refreshSearch();
-	}
-
-	private refreshSearch() {
-		if (this.currentQuery) {
-			this.events.onClear();
-		}
-	}
-
 	public focus() {
 		this.searchInput.focus();
 		this.searchInput.select();
@@ -370,7 +204,7 @@ export class SearchBarComponent {
 		this.searchInput.value = '';
 		this.currentQuery = '';
 		if (this.clearButton) {
-			this.clearButton.style.display = 'none';
+			this.clearButton.addClass('password-xl-hidden');
 		}
 		this.updateResultsIndicator(0, 0);
 		this.events.onClear();
@@ -384,17 +218,16 @@ export class SearchBarComponent {
 		return this.currentQuery;
 	}
 
-	public getSearchOptions(): SearchOptions {
-		return { ...this.options };
-	}
-
 	public setQuery(query: string) {
 		this.searchInput.value = query;
 		this.handleSearchInput(query);
 	}
 
 	public destroy() {
-		this.debouncedSearch.destroy();
+		if (this.documentKeydownHandler) {
+			document.removeEventListener('keydown', this.documentKeydownHandler);
+			this.documentKeydownHandler = null;
+		}
 		
 		if (this.container.parentNode) {
 			this.container.parentNode.removeChild(this.container);
@@ -418,10 +251,6 @@ export class SearchBarComponent {
 		
 		if (config.placeholder) {
 			this.searchInput.placeholder = config.placeholder;
-		}
-
-		if (config.debounceTime) {
-			this.debouncedSearch.setDebounceTime(config.debounceTime);
 		}
 	}
 }

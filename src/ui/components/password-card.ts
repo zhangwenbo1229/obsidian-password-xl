@@ -1,9 +1,11 @@
-import { PasswordCard, CustomField } from '../../types';
-import { CustomFieldEditor } from './custom-field-editor';
+import { Notice } from 'obsidian';
+import { PasswordCard } from '../../types';
 import { FavoritesManager } from '../../utils/favorites-manager';
 import { SecurityManager, createDefaultSecuritySettings } from '../../utils/security-manager';
 import { MemoryLeakDetector } from '../../utils/performance-optimizer';
-import { t } from '../../utils/i18n';
+import { localized, t } from '../../utils/i18n';
+import { decryptStoredPassword } from '../../utils/encrypted-password-handler';
+import { getKeyFromSession } from '../../utils/key-manager';
 
 let globalFavoritesManager: FavoritesManager | null = null;
 let globalSecurityManager: SecurityManager | null = null;
@@ -16,23 +18,39 @@ export function setSecurityManager(manager: SecurityManager): void {
 	globalSecurityManager = manager;
 }
 
+export interface PasswordCardComponentCallbacks {
+	onEdit?: (card: PasswordCard) => void;
+	onDelete?: (card: PasswordCard) => void;
+	onFavoriteChange?: (card: PasswordCard, isFavorite: boolean) => void;
+	getTagColor?: (tagName: string) => string;
+	getStoragePathName?: (sourcePath: string) => string;
+	showPasswordInitially?: boolean;
+}
+
 export class PasswordCardComponent {
 	card: PasswordCard;
 	layout: 'grid' | 'list';
 	animationIndex: number;
-	isExpanded: boolean = false;
 	isPasswordVisible: boolean = false;
 	isFavorite: boolean = false;
 	isEditMode: boolean = false;
 	element: HTMLElement | null = null;
-	customFieldEditor: CustomFieldEditor | null = null;
 	securityManager: SecurityManager;
 	cardId: string;
+	private callbacks: PasswordCardComponentCallbacks;
+	private passwordHideTimer: number | null = null;
 
-	constructor(card: PasswordCard, layout: 'grid' | 'list', animationIndex: number = 0) {
+	constructor(
+		card: PasswordCard,
+		layout: 'grid' | 'list',
+		animationIndex: number = 0,
+		callbacks: PasswordCardComponentCallbacks = {},
+	) {
 		this.card = card;
 		this.layout = layout;
 		this.animationIndex = animationIndex;
+		this.callbacks = callbacks;
+		this.isPasswordVisible = callbacks.showPasswordInitially === true && !card.isLocked;
 		this.cardId = `password-card-${card.id}-${Date.now()}`;
 		
 		this.securityManager = globalSecurityManager || new SecurityManager(
@@ -48,27 +66,34 @@ export class PasswordCardComponent {
 	}
 
 	render(): HTMLElement {
-		this.element = document.createElement('div');
+		this.element = createDiv();
 		this.element.className = `password-card layout-${this.layout}`;
 		this.element.setAttribute('data-card-id', this.card.id);
+		this.element.draggable = true;
 		
 		this.renderCardContent();
 		this.setupEventListeners();
+		this.schedulePasswordHide();
 		
 		return this.element;
 	}
 
 	renderCardContent() {
 		if (!this.element) return;
+		if (this.layout === 'list') {
+			this.renderListContent();
+			return;
+		}
 
 		this.element.innerHTML = `
 			<div class="card-inner">
+				<span class="touch-drag-handle card-touch-drag-handle" aria-label="${localized('长按拖拽账密卡片', 'Hold to drag credential card')}">⋮⋮</span>
 				<div class="card-header">
 					<div class="card-icon">
 						${this.getIconForCard()}
 					</div>
 					<h3 class="card-title">${this.escapeHtml(this.card.title)}</h3>
-					<button class="favorite-btn ${this.isFavorite ? 'active' : ''}" title="Toggle favorite">
+					<button class="favorite-btn ${this.isFavorite ? 'active' : ''}" title="${this.isFavorite ? t('card.removeFromFavorites') : t('card.addToFavorites')}">
 						<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
 							<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
 						</svg>
@@ -79,7 +104,7 @@ export class PasswordCardComponent {
 					${this.card.url ? `
 						<div class="card-field">
 							<span class="field-label">${t('card.url')}</span>
-							<a href="${this.escapeHtml(this.card.url)}" target="_blank" class="field-value url">${this.escapeHtml(this.card.url)}</a>
+							${this.renderUrl('field-value url')}
 						</div>
 					` : ''}
 					
@@ -98,12 +123,12 @@ export class PasswordCardComponent {
 						</div>
 					` : ''}
 					
-					${this.card.password ? `
+					${this.card.password || this.card.isLocked ? `
 						<div class="card-field password-field">
 							<span class="field-label">${t('card.password')}</span>
 							<div class="field-value-with-action">
 								<span class="field-value password ${this.isPasswordVisible ? 'visible' : 'hidden'}" data-password-field="${this.cardId}">
-									${this.isPasswordVisible ? this.escapeHtml(this.card.password) : '••••••••'}
+									${this.isPasswordVisible ? this.escapeHtml(this.card.password ?? '') : '••••••'}
 								</span>
 								<div class="password-actions">
 									<button class="toggle-password-btn" data-password-toggle="${this.cardId}" title="${this.isPasswordVisible ? t('card.hidePassword') : t('card.showPassword')}">
@@ -114,66 +139,157 @@ export class PasswordCardComponent {
 											}
 										</svg>
 									</button>
-									<button class="copy-btn" data-field="password" title="${t('card.copyPassword')}">
+									${this.card.isLocked ? '' : `<button class="copy-btn" data-field="password" title="${t('card.copyPassword')}">
 										<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 											<rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
 											<path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"></path>
 										</svg>
-									</button>
+									</button>`}
 								</div>
 							</div>
-							${this.renderPasswordStrengthIndicator()}
 						</div>
 					` : ''}
 					
+
+					${this.hasCustomFields() ? `
+						<div class="custom-fields-display">
+							${this.renderCustomFields()}
+						</div>
+					` : ''}
+
+					${this.card.notes ? `
+						<div class="notes-content">
+							<div class="notes-label">${t('card.note')}</div>
+							<div class="notes-text">${this.escapeHtml(this.card.notes)}</div>
+						</div>
+					` : ''}
+
 					${this.card.tags && this.card.tags.length > 0 ? `
 						<div class="card-tags">
-							${this.card.tags.map((tag: string) => `<span class="tag">${this.escapeHtml(tag)}</span>`).join('')}
+							${this.card.tags.map((tag: string) => this.renderTag(tag, 'tag')).join('')}
 						</div>
 					` : ''}
 				</div>
 				
-				${this.card.notes || this.hasCustomFields() ? `
-					<div class="card-notes ${this.isExpanded ? 'expanded' : ''}">
-						${this.card.notes ? `
-							<div class="notes-content">
-								<div class="notes-label">${t('card.note')}</div>
-								<div class="notes-text">${this.escapeHtml(this.card.notes)}</div>
-							</div>
-						` : ''}
-						
-						${this.hasCustomFields() && this.isExpanded ? `
-							<div class="custom-fields-display">
-								<div class="custom-fields-label">${t('card.customField')}</div>
-								${this.renderCustomFields()}
-							</div>
-						` : ''}
+				<div class="card-footer">
+					<div class="card-created-at">
+						<span>${localized('创建于', 'Created')} ${this.formatCreatedAt()}</span>
+						${this.renderStoragePathName()}
 					</div>
-				` : ''}
-				
-				${this.card.notes || this.hasCustomFields() ? `
-					<div class="card-footer">
-						<button class="expand-btn" title="${this.isExpanded ? t('card.collapse') : t('card.expand')} details">
-							${this.isExpanded ? t('card.collapse') : t('card.expand')}
-							<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-								${this.isExpanded ? 
-									'<polyline points="18 15 12 9 6 15"></polyline>' :
-									'<polyline points="6 9 12 15 18 9"></polyline>'
-								}
-							</svg>
-						</button>
+					<div class="card-management-actions">
+						<button class="card-edit-btn" title="${t('common.edit')}">${t('common.edit')}</button>
+						<button class="card-delete-btn" title="${t('common.delete')}">${t('common.delete')}</button>
 					</div>
-				` : ''}
+				</div>
 				
 				<div class="card-hover-overlay"></div>
 			</div>
 		`;
 	}
 
+	private renderListContent(): void {
+		if (!this.element) return;
+
+		const passwordValue = this.isPasswordVisible
+				? this.escapeHtml(this.card.password ?? '')
+				: '••••••';
+
+		this.element.innerHTML = `
+			<div class="password-list-row card-inner">
+				<span class="touch-drag-handle card-touch-drag-handle" aria-label="${localized('长按拖拽账密卡片', 'Hold to drag credential card')}">⋮⋮</span>
+				<div class="password-list-cell list-title-cell" data-label="${localized('名称', 'Name')}">
+					<button class="favorite-btn ${this.isFavorite ? 'active' : ''}" title="${this.isFavorite ? t('card.removeFromFavorites') : t('card.addToFavorites')}">
+						<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
+							<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+						</svg>
+					</button>
+					<span class="list-card-title">${this.escapeHtml(this.card.title)}</span>
+				</div>
+				<div class="password-list-cell" data-label="${t('card.url')}">
+					${this.card.url ? this.renderUrl('list-field-value list-url') : '<span class="list-empty-value">—</span>'}
+				</div>
+				<div class="password-list-cell list-value-with-actions" data-label="${t('card.username')}">
+					<span class="list-field-value">${this.escapeHtml(this.card.username ?? '—')}</span>
+					${this.card.username ? `<button class="copy-btn" data-field="username" title="${t('card.copyUsername')}">
+						<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"></path></svg>
+					</button>` : ''}
+				</div>
+				<div class="password-list-cell list-value-with-actions" data-label="${t('card.password')}">
+					<span class="list-field-value field-value password ${this.isPasswordVisible ? 'visible' : 'hidden'}" data-password-field="${this.cardId}">${passwordValue}</span>
+					<div class="password-actions">
+						<button class="toggle-password-btn" data-password-toggle="${this.cardId}" title="${this.isPasswordVisible ? t('card.hidePassword') : t('card.showPassword')}">
+							<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+						</button>
+						${this.card.isLocked ? '' : `<button class="copy-btn" data-field="password" title="${t('card.copyPassword')}">
+							<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"></path></svg>
+						</button>`}
+					</div>
+				</div>
+				<div class="password-list-cell list-extra-cell" data-label="${localized('标签/字段', 'Tags/fields')}">${this.renderListExtra()}</div>
+				<div class="password-list-cell list-created-cell" data-label="${localized('创建时间', 'Created')}">
+					<span>${this.formatCreatedAt()}</span>
+					${this.renderStoragePathName()}
+				</div>
+				<div class="password-list-cell list-actions-cell" data-label="${localized('操作', 'Actions')}">
+					<button class="card-edit-btn" title="${t('common.edit')}">${t('common.edit')}</button>
+					<button class="card-delete-btn" title="${t('common.delete')}">${t('common.delete')}</button>
+				</div>
+			</div>
+		`;
+	}
+
+	private renderListExtra(): string {
+		const tags = (this.card.tags ?? []).map((tag) => this.renderTag(tag, 'list-extra-item'));
+		const fields = Object.entries(this.card.customFields ?? {}).map(
+			([name, value]) => `<span class="list-extra-item">${this.escapeHtml(`${name}: ${value}`)}</span>`,
+		);
+		const values = [...tags, ...fields];
+		return values.length > 0
+			? values.join('')
+			: '<span class="list-empty-value">—</span>';
+	}
+
+	private renderTag(tagName: string, className: string): string {
+		const requestedColor = this.callbacks.getTagColor?.(tagName) ?? '';
+		const color = /^#[0-9a-f]{6}$/i.test(requestedColor) ? requestedColor : '#64748B';
+		return `<span class="${className}" style="color:${color};border-color:${color};background:${color}18">${this.escapeHtml(tagName)}</span>`;
+	}
+
+	private formatCreatedAt(): string {
+		const date = new Date(this.card.createdAt);
+		if (Number.isNaN(date.getTime())) return localized('未知', 'Unknown');
+		return date.toLocaleDateString(localized('zh-CN', 'en-US'));
+	}
+
+	private renderStoragePathName(): string {
+		if (!this.card.sourcePath) return '';
+		const name = this.callbacks.getStoragePathName?.(this.card.sourcePath) || this.card.sourcePath;
+		return `<span class="card-storage-path" title="${this.escapeHtml(this.card.sourcePath)}">${this.escapeHtml(name)}</span>`;
+	}
+
+	private renderUrl(className: string): string {
+		const value = this.card.url ?? '';
+		try {
+			const parsed = new URL(value);
+			if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+				return `<a href="${this.escapeHtml(parsed.href)}" target="_blank" rel="noopener noreferrer" class="${className}">${this.escapeHtml(value)}</a>`;
+			}
+		} catch {
+			// Invalid and relative values remain visible but are not executable links.
+		}
+		return `<span class="${className}">${this.escapeHtml(value)}</span>`;
+	}
+
 	getIconForCard(): string {
 		if (this.card.url) {
-			const domain = new URL(this.card.url).hostname;
-			return `<div class="domain-icon">${domain.charAt(0).toUpperCase()}</div>`;
+			try {
+				const domain = new URL(this.card.url).hostname;
+				if (domain) {
+					return `<div class="domain-icon">${domain.charAt(0).toUpperCase()}</div>`;
+				}
+			} catch {
+				// Keep the user's original URL while falling back to the default icon.
+			}
 		}
 		return `
 			<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
@@ -187,15 +303,6 @@ export class PasswordCardComponent {
 
 		const cardInner = this.element.querySelector('.card-inner');
 		if (!cardInner) return;
-
-		const handleCardClick = (e: Event) => {
-			if ((e.target as HTMLElement).closest('.card-field')) {
-				this.toggleExpand();
-			}
-		};
-
-		cardInner.addEventListener('click', handleCardClick);
-		MemoryLeakDetector.registerEventListener(cardInner, 'click', handleCardClick);
 
 		const favoriteBtn = this.element.querySelector('.favorite-btn');
 		if (favoriteBtn) {
@@ -224,21 +331,23 @@ export class PasswordCardComponent {
 		if (togglePasswordBtn) {
 			const handlePasswordToggle = (e: Event) => {
 				e.stopPropagation();
-				this.togglePasswordVisibility();
+				void this.togglePasswordVisibility();
 			};
 			togglePasswordBtn.addEventListener('click', handlePasswordToggle);
 			MemoryLeakDetector.registerEventListener(togglePasswordBtn, 'click', handlePasswordToggle);
 		}
 
-		const expandBtn = this.element.querySelector('.expand-btn');
-		if (expandBtn) {
-			const handleExpandClick = (e: Event) => {
-				e.stopPropagation();
-				this.toggleExpand();
-			};
-			expandBtn.addEventListener('click', handleExpandClick);
-			MemoryLeakDetector.registerEventListener(expandBtn, 'click', handleExpandClick);
-		}
+		const editBtn = this.element.querySelector('.card-edit-btn');
+		editBtn?.addEventListener('click', (e) => {
+			e.stopPropagation();
+			void this.editCard();
+		});
+
+		const deleteBtn = this.element.querySelector('.card-delete-btn');
+		deleteBtn?.addEventListener('click', (e) => {
+			e.stopPropagation();
+			this.callbacks.onDelete?.(this.card);
+		});
 
 		const handleMouseEnter = () => {
 			this.element?.classList.add('hover');
@@ -255,30 +364,94 @@ export class PasswordCardComponent {
 		MemoryLeakDetector.registerEventListener(this.element, 'mouseleave', handleMouseLeave);
 	}
 
-	toggleExpand() {
-		this.isExpanded = !this.isExpanded;
-		this.updateCardState();
-	}
-
 	toggleFavorite() {
 		this.isFavorite = !this.isFavorite;
 		this.updateCardState();
 		this.saveFavoriteStatus();
+		this.callbacks.onFavoriteChange?.(this.card, this.isFavorite);
 	}
 
-	togglePasswordVisibility() {
-		this.isPasswordVisible = this.securityManager.togglePasswordVisibility(this.cardId, !this.isPasswordVisible);
+	async togglePasswordVisibility(): Promise<void> {
+		if (this.isPasswordVisible) {
+			this.hidePassword();
+			this.updateCardState();
+			return;
+		}
+		if (!(await this.ensurePasswordDecrypted())) return;
+		this.isPasswordVisible = true;
+		this.schedulePasswordHide();
 		this.updateCardState();
 	}
 
+	private async editCard(): Promise<void> {
+		if (!(await this.ensurePasswordDecrypted())) return;
+		this.callbacks.onEdit?.(this.card);
+	}
+
+	private async ensurePasswordDecrypted(): Promise<boolean> {
+		if (!this.card.isEncrypted) return true;
+		const key = getKeyFromSession();
+		if (!key) {
+			new Notice('请先在设置中解锁加密密钥');
+			return false;
+		}
+		if (!this.card.encryptedPassword) {
+			new Notice('加密密码数据缺失，请重新加载视图');
+			return false;
+		}
+		try {
+			this.card.password = await decryptStoredPassword(this.card.encryptedPassword, key);
+			this.card.isLocked = false;
+			return true;
+		} catch (error) {
+			new Notice(`密码解密失败：${error instanceof Error ? error.message : String(error)}`);
+			return false;
+		}
+	}
+
+	private hidePassword(): void {
+		this.isPasswordVisible = false;
+		if (this.card.isEncrypted) {
+			this.card.password = undefined;
+			this.card.isLocked = true;
+		}
+		this.schedulePasswordHide();
+	}
+
 	handleSecurityVisibilityChange(visible: boolean): void {
+		if (!visible) {
+			this.hidePassword();
+			this.updateCardState();
+			return;
+		}
 		if (visible !== this.isPasswordVisible) {
 			this.isPasswordVisible = visible;
+			this.schedulePasswordHide();
 			this.updateCardState();
 		}
 	}
 
-	async copyField(field: string) {
+	refreshSecuritySettings(): void {
+		this.schedulePasswordHide();
+	}
+
+	private schedulePasswordHide(): void {
+		if (this.passwordHideTimer !== null) {
+			window.clearTimeout(this.passwordHideTimer);
+			this.passwordHideTimer = null;
+		}
+		const settings = this.securityManager.getCurrentSettings();
+		if (!this.isPasswordVisible || !settings.autoHidePassword || settings.autoHideTimeout <= 0) {
+			return;
+		}
+		this.passwordHideTimer = window.setTimeout(() => {
+			this.passwordHideTimer = null;
+			this.hidePassword();
+			this.updateCardState();
+		}, settings.autoHideTimeout * 1000);
+	}
+
+	copyField(field: string): void {
 		let textToCopy = '';
 		
 		switch (field) {
@@ -287,6 +460,10 @@ export class PasswordCardComponent {
 				this.securityManager.copyToClipboard(textToCopy, 'username');
 				break;
 			case 'password':
+				if (this.card.isLocked) {
+					new Notice('Set the encryption key to unlock this password');
+					return;
+				}
 				textToCopy = this.card.password || '';
 				this.securityManager.copyToClipboard(textToCopy, 'password');
 				break;
@@ -307,64 +484,47 @@ export class PasswordCardComponent {
 		const feedback = this.element.querySelector(`[data-field="${field}"]`)?.closest('.field-value-with-action');
 		if (feedback) {
 			feedback.classList.add('copied');
-			setTimeout(() => feedback.classList.remove('copied'), 2000);
+			window.setTimeout(() => feedback.classList.remove('copied'), 2000);
 		}
 	}
 
 	updateCardState() {
 		if (!this.element) return;
-		
+		MemoryLeakDetector.clearEventListenersWithin(this.element);
 		this.renderCardContent();
 		this.setupEventListeners();
 		
-		this.element.classList.toggle('expanded', this.isExpanded);
 	}
 
 	checkFavoriteStatus() {
-		if (globalFavoritesManager) {
-			this.isFavorite = globalFavoritesManager.isFavorite(this.card.id);
-		} else {
-			const favorites = JSON.parse(localStorage.getItem('password-card-favorites') || '[]');
-			this.isFavorite = favorites.includes(this.card.id);
-		}
+		this.isFavorite = globalFavoritesManager?.isFavorite(this.card.id) ?? false;
 	}
 
 	saveFavoriteStatus() {
 		if (globalFavoritesManager) {
 			if (this.isFavorite) {
-				globalFavoritesManager.addFavorite(this.card);
+				void globalFavoritesManager.addFavorite(this.card);
 			} else {
-				globalFavoritesManager.removeFavorite(this.card.id);
+				void globalFavoritesManager.removeFavorite(this.card.id);
 			}
-		} else {
-			let favorites = JSON.parse(localStorage.getItem('password-card-favorites') || '[]');
-			
-			if (this.isFavorite) {
-				if (!favorites.includes(this.card.id)) {
-					favorites.push(this.card.id);
-				}
-			} else {
-				favorites = favorites.filter((id: string) => id !== this.card.id);
-			}
-			
-			localStorage.setItem('password-card-favorites', JSON.stringify(favorites));
 		}
 	}
 
 	cleanup() {
+		if (this.passwordHideTimer !== null) {
+			window.clearTimeout(this.passwordHideTimer);
+			this.passwordHideTimer = null;
+		}
 		if (this.element) {
+			MemoryLeakDetector.clearEventListenersWithin(this.element);
 			const clonedElement = this.element.cloneNode(false);
 			this.element.parentNode?.replaceChild(clonedElement, this.element);
 			this.element = null;
 		}
-		if (this.customFieldEditor) {
-			this.customFieldEditor.cleanup();
-			this.customFieldEditor = null;
-		}
 	}
 
 	private escapeHtml(text: string): string {
-		const div = document.createElement('div');
+		const div = createDiv();
 		div.textContent = text;
 		return div.innerHTML;
 	}
@@ -388,23 +548,4 @@ export class PasswordCardComponent {
 			`).join('');
 	}
 
-	private renderPasswordStrengthIndicator(): string {
-		if (!this.card.password) return '';
-		
-		const settings = this.securityManager.getCurrentSettings();
-		if (!settings.passwordStrengthIndicator) return '';
-
-		const strength = this.securityManager.analyzePasswordStrength(this.card.password);
-		const indicator = this.securityManager.getPasswordStrengthIndicator(strength.level);
-
-		return `
-			<div class="password-strength-indicator" title="${t('card.passwordStrength')}: ${strength.level}">
-				<span class="strength-icon">${indicator.icon}</span>
-				<span class="strength-bar" style="background-color: ${indicator.color}">
-					<div class="strength-fill" style="width: ${(strength.score / 6) * 100}%"></div>
-				</span>
-				<span class="strength-text" style="color: ${indicator.color}">${strength.level}</span>
-			</div>
-		`;
-	}
 }

@@ -113,7 +113,7 @@ function calculatePasswordStrength(password: string): { score: number; suggestio
 		suggestions.push('密码应包含数字');
 	}
 	
-	if (/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password)) {
+	if (/[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(password)) {
 		score += 1;
 	} else {
 		suggestions.push('密码应包含特殊字符');

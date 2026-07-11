@@ -36,7 +36,9 @@ export class SearchEngine {
 		'email',
 		'notes',
 		'tags',
-		'customFields'
+		'customFields',
+		'storagePathName',
+		'sourcePath'
 	];
 
 	private static readonly FIELD_WEIGHTS = {
@@ -46,12 +48,12 @@ export class SearchEngine {
 		email: 1.5,
 		notes: 1.0,
 		tags: 1.2,
-		customFields: 1.0
+		customFields: 1.0,
+		storagePathName: 1.4,
+		sourcePath: 0.8
 	};
 
 	static search(cards: PasswordCard[], query: string, options: SearchOptions = {}): SearchResult[] {
-		const startTime = performance.now();
-		
 		if (!query.trim()) {
 			return cards.map(card => ({
 				card,
@@ -140,6 +142,10 @@ export class SearchEngine {
 				return Object.entries(card.customFields ?? {})
 					.map(([name, content]) => `${name}: ${content ?? ''}`)
 					.join(' ');
+			case 'storagePathName':
+				return card.storagePathName ?? '';
+			case 'sourcePath':
+				return card.sourcePath ?? '';
 			default:
 				return '';
 		}
@@ -245,7 +251,6 @@ export class SearchEngine {
 		if (queryLength > textLength) return matches;
 
 		for (let i = 0; i <= textLength - queryLength; i++) {
-			let matchCount = 0;
 			const matchedIndices: number[] = [];
 			let queryIndex = 0;
 
@@ -355,7 +360,7 @@ export class DebouncedSearch {
 
 	search(cards: PasswordCard[], query: string, options?: SearchOptions): SearchResult[] {
 		if (this.debounceTimer !== null) {
-			clearTimeout(this.debounceTimer);
+			window.clearTimeout(this.debounceTimer);
 		}
 
 		const cacheKey = this.getCacheKey(query, options);
@@ -409,7 +414,7 @@ export class DebouncedSearch {
 
 	destroy() {
 		if (this.debounceTimer !== null) {
-			clearTimeout(this.debounceTimer);
+			window.clearTimeout(this.debounceTimer);
 		}
 		this.cache.clear();
 	}

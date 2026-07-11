@@ -8,7 +8,14 @@ export interface EncryptedData {
 	salt: string;
 	iv: string;
 	algorithm: string;
+	version?: 2;
+	iterations?: number;
 }
+
+const SALT_BYTE_LENGTH = 16;
+const IV_BYTE_LENGTH = 12;
+const CURRENT_FORMAT_VERSION = 2;
+const CURRENT_PBKDF2_ITERATIONS = 200000;
 
 /**
  * Derives a cryptographic key from a password using PBKDF2
@@ -16,7 +23,12 @@ export interface EncryptedData {
  * @param Salt hex string for key derivation
  * @returns CryptoKey object for encryption/decryption
  */
-async function deriveKey(password: string, salt: string): Promise<CryptoKey> {
+async function deriveKey(
+	password: string,
+	salt: string,
+	iterations = 100000,
+	useRawSalt = false,
+): Promise<CryptoKey> {
 	const encoder = new TextEncoder();
 	const keyMaterial = await crypto.subtle.importKey(
 		'raw',
@@ -29,8 +41,8 @@ async function deriveKey(password: string, salt: string): Promise<CryptoKey> {
 	return crypto.subtle.deriveKey(
 		{
 			name: 'PBKDF2',
-			salt: encoder.encode(salt),
-			iterations: 100000,
+			salt: (useRawSalt ? hexToUint8Array(salt) : encoder.encode(salt)).buffer as ArrayBuffer,
+			iterations,
 			hash: 'SHA-256',
 		},
 		keyMaterial,
@@ -80,13 +92,13 @@ export async function encryptPassword(
 
 	const salt = generateSalt();
 	const iv = generateIV();
-	const key = await deriveKey(password, salt);
+	const key = await deriveKey(password, salt, CURRENT_PBKDF2_ITERATIONS, true);
 
 	const encoder = new TextEncoder();
 	const data = encoder.encode(plaintext);
 
 	const ciphertext = await crypto.subtle.encrypt(
-		{ name: 'AES-GCM', iv: hexToUint8Array(iv).buffer as any },
+		{ name: 'AES-GCM', iv: hexToUint8Array(iv).buffer as ArrayBuffer },
 		key,
 		data,
 	);
@@ -96,6 +108,8 @@ export async function encryptPassword(
 		salt,
 		iv,
 		algorithm: 'AES-256-GCM',
+		version: CURRENT_FORMAT_VERSION,
+		iterations: CURRENT_PBKDF2_ITERATIONS,
 	};
 }
 
@@ -114,20 +128,25 @@ export async function decryptPassword(
 	}
 
 	try {
-		const key = await deriveKey(password, encryptedData.salt);
+		const key = await deriveKey(
+			password,
+			encryptedData.salt,
+			encryptedData.iterations ?? 100000,
+			encryptedData.version === CURRENT_FORMAT_VERSION,
+		);
 
 		const ciphertext = hexToUint8Array(encryptedData.ciphertext);
 		const iv = hexToUint8Array(encryptedData.iv);
 
 		const decrypted = await crypto.subtle.decrypt(
-			{ name: 'AES-GCM', iv: iv.buffer as any },
+			{ name: 'AES-GCM', iv: iv.buffer as ArrayBuffer },
 			key,
-			ciphertext.buffer as any,
+			ciphertext.buffer as ArrayBuffer,
 		);
 
 		const decoder = new TextDecoder();
 		return decoder.decode(decrypted);
-	} catch (error) {
+	} catch {
 		throw new Error('Decryption failed. Incorrect password or corrupted data.');
 	}
 }
@@ -143,10 +162,10 @@ function hexToUint8Array(hex: string): Uint8Array {
 	const array = new Uint8Array(length);
 
 	for (let i = 0; i < length; i++) {
-		array[i] = parseInt(cleanHex.substr(i * 2, 2), 16);
+		array[i] = parseInt(cleanHex.substring(i * 2, i * 2 + 2), 16);
 	}
 
-	return array as unknown as Uint8Array;
+	return array;
 }
 
 /**
@@ -166,7 +185,20 @@ function uint8ArrayToHex(array: Uint8Array): string {
  * @returns JSON string representation
  */
 export function serializeEncryptedData(encryptedData: EncryptedData): string {
-	return JSON.stringify(encryptedData);
+	const salt = hexToUint8Array(encryptedData.salt);
+	const iv = hexToUint8Array(encryptedData.iv);
+	const ciphertext = hexToUint8Array(encryptedData.ciphertext);
+	if (salt.length !== SALT_BYTE_LENGTH || iv.length !== IV_BYTE_LENGTH || ciphertext.length < 17) {
+		throw new Error('Invalid encrypted data format');
+	}
+	const iterations = encryptedData.iterations ?? CURRENT_PBKDF2_ITERATIONS;
+	const packed = new Uint8Array(1 + 4 + salt.length + iv.length + ciphertext.length);
+	packed[0] = CURRENT_FORMAT_VERSION;
+	new DataView(packed.buffer).setUint32(1, iterations, false);
+	packed.set(salt, 5);
+	packed.set(iv, 5 + salt.length);
+	packed.set(ciphertext, 5 + salt.length + iv.length);
+	return `2.${uint8ArrayToBase64Url(packed)}`;
 }
 
 /**
@@ -176,14 +208,33 @@ export function serializeEncryptedData(encryptedData: EncryptedData): string {
  */
 export function deserializeEncryptedData(serialized: string): EncryptedData {
 	try {
-		const parsed = JSON.parse(serialized);
-		
-		if (!parsed.ciphertext || !parsed.salt || !parsed.iv) {
+		if (serialized.startsWith('2.')) {
+			const packed = base64UrlToUint8Array(serialized.substring(2));
+			if (packed[0] !== CURRENT_FORMAT_VERSION || packed.length <= 5 + SALT_BYTE_LENGTH + IV_BYTE_LENGTH + 16) {
+				throw new Error('Invalid encrypted data format');
+			}
+			const iterations = new DataView(packed.buffer, packed.byteOffset, packed.byteLength).getUint32(1, false);
+			if (iterations < 100000 || iterations > 2000000) throw new Error('Invalid PBKDF2 iterations');
+			return {
+				salt: uint8ArrayToHex(packed.slice(5, 5 + SALT_BYTE_LENGTH)),
+				iv: uint8ArrayToHex(packed.slice(5 + SALT_BYTE_LENGTH, 5 + SALT_BYTE_LENGTH + IV_BYTE_LENGTH)),
+				ciphertext: uint8ArrayToHex(packed.slice(5 + SALT_BYTE_LENGTH + IV_BYTE_LENGTH)),
+				algorithm: 'AES-256-GCM',
+				version: 2,
+				iterations,
+			};
+		}
+		const packed = base64UrlToUint8Array(serialized);
+		if (packed.length <= SALT_BYTE_LENGTH + IV_BYTE_LENGTH + 16) {
 			throw new Error('Invalid encrypted data format');
 		}
-		
-		return parsed as EncryptedData;
-	} catch (error) {
+		return {
+			salt: uint8ArrayToHex(packed.slice(0, SALT_BYTE_LENGTH)),
+			iv: uint8ArrayToHex(packed.slice(SALT_BYTE_LENGTH, SALT_BYTE_LENGTH + IV_BYTE_LENGTH)),
+			ciphertext: uint8ArrayToHex(packed.slice(SALT_BYTE_LENGTH + IV_BYTE_LENGTH)),
+			algorithm: 'AES-256-GCM',
+		};
+	} catch {
 		throw new Error('Failed to deserialize encrypted data');
 	}
 }
@@ -195,17 +246,36 @@ export function deserializeEncryptedData(serialized: string): EncryptedData {
  */
 export function isEncryptedData(data: string): boolean {
 	try {
-		const parsed = JSON.parse(data);
-		return (
-			typeof parsed === 'object' &&
-			typeof parsed.ciphertext === 'string' &&
-			typeof parsed.salt === 'string' &&
-			typeof parsed.iv === 'string' &&
-			typeof parsed.algorithm === 'string'
-		);
+		deserializeEncryptedData(data);
+		return true;
 	} catch {
 		return false;
 	}
+}
+
+function uint8ArrayToBase64Url(bytes: Uint8Array): string {
+	let binary = '';
+	for (let index = 0; index < bytes.length; index++) {
+		binary += String.fromCharCode(bytes[index] ?? 0);
+	}
+	return btoa(binary)
+		.replace(/\+/g, '-')
+		.replace(/\//g, '_')
+		.replace(/=+$/g, '');
+}
+
+function base64UrlToUint8Array(value: string): Uint8Array {
+	if (!value || !/^[A-Za-z0-9_-]+$/.test(value)) {
+		throw new Error('Invalid Base64URL data');
+	}
+	const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+	const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+	const binary = atob(padded);
+	const bytes = new Uint8Array(binary.length);
+	for (let index = 0; index < binary.length; index++) {
+		bytes[index] = binary.charCodeAt(index);
+	}
+	return bytes;
 }
 
 /**

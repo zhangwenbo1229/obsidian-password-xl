@@ -2,19 +2,19 @@ import { FavoriteItem, FavoritesData, PasswordCard } from '../types';
 
 export class FavoritesManager {
 	private favorites: Map<string, FavoriteItem> = new Map();
-	private storageKey = 'password-card-favorites';
 	private version = '1.0';
 	private maxOrder = 0;
+	private onChange?: (data: FavoritesData) => void;
 
-	constructor() {
-		this.loadFavorites();
+	constructor(initialData?: FavoritesData, onChange?: (data: FavoritesData) => void) {
+		this.onChange = onChange;
+		this.loadFavorites(initialData);
 	}
 
-	async loadFavorites(): Promise<void> {
+	loadFavorites(initialData?: FavoritesData): void {
 		try {
-			const storedData = localStorage.getItem(this.storageKey);
-			if (storedData) {
-				const data: FavoritesData = JSON.parse(storedData);
+			let data = initialData;
+			if (data && Array.isArray(data.items)) {
 				this.favorites.clear();
 				this.maxOrder = 0;
 
@@ -38,7 +38,7 @@ export class FavoritesManager {
 				version: this.version,
 				lastUpdated: Date.now()
 			};
-			localStorage.setItem(this.storageKey, JSON.stringify(data));
+			this.onChange?.(data);
 		} catch (error) {
 			console.error('Failed to save favorites:', error);
 		}
@@ -119,6 +119,36 @@ export class FavoritesManager {
 		return this.favorites.get(cardId);
 	}
 
+	async reconcileCards(cards: PasswordCard[]): Promise<void> {
+		const cardsById = new Map(cards.map((card) => [card.id, card]));
+		const usedCardIds = new Set<string>();
+		let changed = false;
+
+		for (const favorite of this.getFavorites()) {
+			const currentCard = cardsById.get(favorite.cardId);
+			if (currentCard?.title === favorite.cardTitle && !usedCardIds.has(currentCard.id)) {
+				usedCardIds.add(currentCard.id);
+				continue;
+			}
+
+			const matchingCard = cards.find(
+				(card) => card.title === favorite.cardTitle && !usedCardIds.has(card.id),
+			);
+			this.favorites.delete(favorite.cardId);
+			changed = true;
+
+			if (matchingCard) {
+				favorite.cardId = matchingCard.id;
+				this.favorites.set(matchingCard.id, favorite);
+				usedCardIds.add(matchingCard.id);
+			}
+		}
+
+		if (changed) {
+			await this.saveFavorites();
+		}
+	}
+
 	async removeMultipleFavorites(cardIds: string[]): Promise<void> {
 		cardIds.forEach(cardId => this.favorites.delete(cardId));
 		await this.saveFavorites();
@@ -128,7 +158,7 @@ export class FavoritesManager {
 		const favorite = this.favorites.get(cardId);
 		if (favorite) {
 			favorite.cardTitle = newTitle;
-			this.saveFavorites();
+			void this.saveFavorites();
 		}
 	}
 
@@ -143,9 +173,10 @@ export class FavoritesManager {
 
 	async importFavorites(jsonData: string): Promise<boolean> {
 		try {
-			const data: FavoritesData = JSON.parse(jsonData);
-			
-			if (!data.items || !Array.isArray(data.items)) {
+			const parsed: unknown = JSON.parse(jsonData);
+			if (typeof parsed !== 'object' || parsed === null) return false;
+			const data = parsed as Partial<FavoritesData>;
+			if (!Array.isArray(data.items)) {
 				return false;
 			}
 
